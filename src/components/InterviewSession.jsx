@@ -7,20 +7,24 @@ const API_URL = "http://127.0.0.1:8000";
 function InterviewSession() {
   const location = useLocation();
 
-  // Original questions received from Interview page.
+  // --------------------------------------------------
+  // ORIGINAL QUESTIONS FROM RESUME UPLOAD
+  // --------------------------------------------------
+
   const initialQuestions = location.state?.questions || [];
 
-  // Questions can be replaced by adaptive follow-up questions.
+  // Questions can be extended with adaptive follow-up questions.
   const [questions, setQuestions] = useState(initialQuestions);
 
   const [currentIndex, setCurrentIndex] = useState(0);
 
-  // IMPORTANT:
-  // Keep the total score as the SUM of individual scores.
-  // The percentage is calculated only from answered questions.
-  const [score, setScore] = useState(0);
+  // --------------------------------------------------
+  // SCORE / INTERVIEW STATE
+  // --------------------------------------------------
 
+  const [score, setScore] = useState(0);
   const [completed, setCompleted] = useState(false);
+
   const [descriptiveAnswer, setDescriptiveAnswer] = useState("");
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -28,10 +32,12 @@ function InterviewSession() {
   // Store every answered question.
   const [answers, setAnswers] = useState([]);
 
-  // Prevent the completed interview from being saved multiple times.
+  // Prevent duplicate interview saves.
   const interviewSavedRef = useRef(false);
 
-  // ---------------- SAFETY CHECK ----------------
+  // --------------------------------------------------
+  // SAFETY CHECK
+  // --------------------------------------------------
 
   if (!questions || questions.length === 0) {
     return (
@@ -44,18 +50,12 @@ function InterviewSession() {
   const totalQuestions = questions.length;
   const currentQuestion = questions[currentIndex];
 
-  // Number of questions that have actually been answered.
+  // Number of questions actually answered.
   const answeredQuestions = answers.length;
 
-  // ---------------- SCORE CALCULATION ----------------
-  //
-  // Every answer is scored out of 10.
-  // Example:
-  // 8 + 7 + 10 = 25
-  // 25 / 30 * 100 = 83%
-  //
-  // We use answers.length rather than relying only on the question
-  // list so the displayed percentage always represents completed work.
+  // --------------------------------------------------
+  // SCORE CALCULATION
+  // --------------------------------------------------
 
   const maxAnsweredScore = answeredQuestions * 10;
 
@@ -64,7 +64,9 @@ function InterviewSession() {
       ? Math.round((score / maxAnsweredScore) * 100)
       : 0;
 
-  // ---------------- ADAPTIVE QUESTION ----------------
+  // --------------------------------------------------
+  // GET ADAPTIVE QUESTION
+  // --------------------------------------------------
 
   const getAdaptiveQuestion = async ({
     question,
@@ -106,45 +108,52 @@ function InterviewSession() {
     }
   };
 
-  // ---------------- SUBMIT ANSWER ----------------
+  // --------------------------------------------------
+  // SUBMIT ANSWER AND MOVE TO NEXT QUESTION
+  // --------------------------------------------------
 
   const submitAnswerAndNext = async () => {
-    if (!descriptiveAnswer.trim() || submitting || completed) return;
+    if (!descriptiveAnswer.trim() || submitting || completed) {
+      return;
+    }
 
     setSubmitting(true);
     setFeedback("");
 
-    // Capture the answer before any state changes.
+    // Capture current answer before changing state.
     const submittedAnswer = descriptiveAnswer.trim();
     const submittedQuestion = currentQuestion.question;
     const submittedSkill = currentQuestion.skill || "general";
 
     try {
-      // ---------------- AI EVALUATION ----------------
+      // ==================================================
+      // 1. AI ANSWER EVALUATION
+      // ==================================================
 
       const res = await axios.post(`${API_URL}/evaluate-answer`, {
         question: submittedQuestion,
         answer: submittedAnswer,
       });
 
-      // Never use `|| 5` directly for score because it can hide
-      // malformed/invalid values. Normalize the value explicitly.
+      // Normalize score.
       let aiScore = Number(res.data?.score);
 
       if (!Number.isFinite(aiScore)) {
         aiScore = 5;
       }
 
-      // Always keep a score between 0 and 10.
+      // Keep score between 0 and 10.
       aiScore = Math.max(0, Math.min(10, aiScore));
 
-      // Keep one decimal if the backend returns a decimal score.
+      // Keep one decimal place.
       aiScore = Math.round(aiScore * 10) / 10;
 
       const aiFeedback =
         res.data?.feedback || "No feedback available.";
 
-      // ---------------- CREATE ANSWER RECORD ----------------
+      // ==================================================
+      // 2. CREATE ANSWER RECORD
+      // ==================================================
 
       const answerRecord = {
         question: submittedQuestion,
@@ -154,50 +163,82 @@ function InterviewSession() {
         feedback: aiFeedback,
       };
 
-      // Calculate the exact new total locally.
-      // This avoids relying on asynchronous React state updates.
+      // Calculate new score locally.
       const newScore = score + aiScore;
+
       const newAnswers = [...answers, answerRecord];
 
       // Update state.
       setScore(newScore);
       setAnswers(newAnswers);
 
-      // ---------------- SHOW FEEDBACK ----------------
+      // ==================================================
+      // 3. SHOW FEEDBACK
+      // ==================================================
 
       setFeedback(
         `${aiFeedback} | Score: ${aiScore}/10`
       );
 
-      // ---------------- LAST QUESTION ----------------
+      // ==================================================
+      // 4. ADAPTIVE QUESTION LOGIC
+      // ==================================================
+      //
+      // IMPORTANT:
+      //
+      // Normal question:
+      //
+      // Python
+      //   ↓
+      // Adaptive Python
+      //   ↓
+      // Java
+      //
+      // Adaptive question:
+      //
+      // Adaptive Python
+      //   ↓
+      // Java
+      //
+      // This prevents adaptive questions from replacing
+      // the next original skill question.
+      //
+      // It also prevents an adaptive question from creating
+      // another adaptive question.
 
-      if (currentIndex + 1 >= totalQuestions) {
-        // Give the user time to see the final feedback.
-        setTimeout(() => {
-          setCompleted(true);
-          setSubmitting(false);
-        }, 1200);
+      let adaptiveQuestion = null;
 
-        return;
+      if (!currentQuestion.adaptive) {
+        adaptiveQuestion = await getAdaptiveQuestion({
+          question: submittedQuestion,
+          skill: submittedSkill,
+          answer: submittedAnswer,
+          score: aiScore,
+        });
       }
 
-      // ---------------- GET ADAPTIVE QUESTION ----------------
-
-      const adaptiveQuestion = await getAdaptiveQuestion({
-        question: submittedQuestion,
-        skill: submittedSkill,
-        answer: submittedAnswer,
-        score: aiScore,
-      });
-
-      // ---------------- MOVE TO NEXT QUESTION ----------------
+      // ==================================================
+      // 5. MOVE TO NEXT QUESTION
+      // ==================================================
 
       setTimeout(() => {
-        if (adaptiveQuestion?.question) {
+        const nextIndex = currentIndex + 1;
+
+        // ----------------------------------------------
+        // CASE A:
+        // Gemini returned an adaptive follow-up
+        // ----------------------------------------------
+
+        if (
+          adaptiveQuestion?.question &&
+          !currentQuestion.adaptive
+        ) {
           setQuestions((prevQuestions) => {
             const updatedQuestions = [...prevQuestions];
 
-            updatedQuestions[currentIndex + 1] = {
+            // Insert adaptive question AFTER the current
+            // question instead of replacing the next skill.
+            updatedQuestions.splice(nextIndex, 0, {
               question: adaptiveQuestion.question,
               skill:
                 adaptiveQuestion.skill ||
@@ -206,13 +247,38 @@ function InterviewSession() {
               difficulty:
                 adaptiveQuestion.difficulty || "medium",
               adaptive: true,
-            };
+            });
 
             return updatedQuestions;
           });
+
+          // Move to the newly inserted adaptive question.
+          setCurrentIndex(nextIndex);
+          setDescriptiveAnswer("");
+          setFeedback("");
+          setSubmitting(false);
+
+          return;
         }
 
-        setCurrentIndex((prev) => prev + 1);
+        // ----------------------------------------------
+        // CASE B:
+        // No adaptive question was generated
+        // ----------------------------------------------
+
+        if (nextIndex >= questions.length) {
+          // No questions remaining.
+          setCompleted(true);
+          setSubmitting(false);
+          return;
+        }
+
+        // ----------------------------------------------
+        // CASE C:
+        // Move to the next normal question
+        // ----------------------------------------------
+
+        setCurrentIndex(nextIndex);
         setDescriptiveAnswer("");
         setFeedback("");
         setSubmitting(false);
@@ -224,18 +290,24 @@ function InterviewSession() {
       );
 
       alert("AI evaluation failed. Please try again.");
+
       setSubmitting(false);
     }
   };
 
-  // ---------------- SAVE INTERVIEW ----------------
+  // --------------------------------------------------
+  // SAVE INTERVIEW
+  // --------------------------------------------------
 
   useEffect(() => {
-    if (!completed || totalQuestions === 0) return;
+    if (!completed || totalQuestions === 0) {
+      return;
+    }
 
-    // Prevent duplicate saves caused by changes to score/answers after
-    // completed becomes true.
-    if (interviewSavedRef.current) return;
+    // Prevent duplicate saves.
+    if (interviewSavedRef.current) {
+      return;
+    }
 
     const saveInterview = async () => {
       try {
@@ -246,14 +318,19 @@ function InterviewSession() {
           return;
         }
 
+        // Mark as saved before sending request.
         interviewSavedRef.current = true;
 
         const response = await axios.post(
           `${API_URL}/save-interview`,
           {
-            // Save the final SUM of scores.
+            // Save final SUM of scores.
             score,
+
+            // Number of questions actually answered.
             total_questions: answers.length,
+
+            // Complete answer records.
             answers,
           },
           {
@@ -268,7 +345,7 @@ function InterviewSession() {
           response.data
         );
       } catch (err) {
-        // Allow a retry if the request itself failed.
+        // Allow retry if request failed.
         interviewSavedRef.current = false;
 
         console.log(
@@ -281,7 +358,9 @@ function InterviewSession() {
     saveInterview();
   }, [completed, score, answers, totalQuestions]);
 
-  // ---------------- FINAL SCREEN ----------------
+  // --------------------------------------------------
+  // FINAL SCREEN
+  // --------------------------------------------------
 
   if (completed) {
     let rank = "";
@@ -313,7 +392,9 @@ function InterviewSession() {
             shadow-[0_20px_80px_rgba(0,0,0,0.6)]
           "
         >
-          <div className="text-4xl mb-3">🎉</div>
+          <div className="text-4xl mb-3">
+            🎉
+          </div>
 
           <h2 className="text-3xl font-bold mb-4">
             Interview Completed
@@ -346,7 +427,9 @@ function InterviewSession() {
     );
   }
 
-  // ---------------- LOADING ----------------
+  // --------------------------------------------------
+  // LOADING
+  // --------------------------------------------------
 
   if (!currentQuestion) {
     return (
@@ -356,7 +439,9 @@ function InterviewSession() {
     );
   }
 
-  // ---------------- MAIN UI ----------------
+  // --------------------------------------------------
+  // MAIN INTERVIEW UI
+  // --------------------------------------------------
 
   return (
     <div className="flex justify-center items-center min-h-[80vh] px-4">
@@ -371,6 +456,7 @@ function InterviewSession() {
           text-white
         "
       >
+
         {/* HEADER */}
 
         <div className="flex justify-between items-center mb-4 text-sm text-gray-300">
@@ -412,6 +498,7 @@ function InterviewSession() {
 
         {currentQuestion.skill && (
           <div className="mb-3 flex flex-wrap gap-2">
+
             <span
               className="
                 inline-block
@@ -457,6 +544,7 @@ function InterviewSession() {
                 {currentQuestion.difficulty}
               </span>
             )}
+
           </div>
         )}
 
@@ -466,7 +554,7 @@ function InterviewSession() {
           {currentQuestion.question}
         </h3>
 
-        {/* TEXTAREA */}
+        {/* ANSWER TEXTAREA */}
 
         <textarea
           value={descriptiveAnswer}
@@ -510,7 +598,7 @@ function InterviewSession() {
           </div>
         )}
 
-        {/* BUTTON */}
+        {/* SUBMIT BUTTON */}
 
         <button
           onClick={submitAnswerAndNext}
@@ -536,10 +624,9 @@ function InterviewSession() {
         >
           {submitting
             ? "Evaluating & Adapting..."
-            : currentIndex + 1 === totalQuestions
-              ? "Submit & Finish 🎉"
-              : "Submit & Next 🚀"}
+            : "Submit & Next 🚀"}
         </button>
+
       </div>
     </div>
   );
